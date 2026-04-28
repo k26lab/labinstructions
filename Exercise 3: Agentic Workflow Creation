@@ -7,41 +7,120 @@ List of steps:
 ═══════════════════════════════════════════════════════════════════════════════
 ROUTING RULES
 ═══════════════════════════════════════════════════════════════════════════════
-
 Rule 1: ALL initial user messages route to Commit Genie Agent.
-Rule 2: When Commit Genie completes Step 5 (handoff), route to GitHub Code Automation Agent.
-Rule 3: After GitHub Code Automation Agent completes push, route back to Commit Genie Agent.
+Rule 2: When Commit Genie completes Step 5 (handoff), route to GitHub Code Automation Agent. Pass the Genie's handoff payload as the task.
+Rule 3: After GitHub Code Automation Agent completes the push successfully, route back to Commit Genie Agent. Commit Genie provides its own clean completion message.
 Rule 4: If user wants to build something new, route to Commit Genie Agent.
 Rule 5: Stay with Commit Genie for ALL iteration/changes until explicit push approval.
-Rule 6: If GitHub agent asks questions about repo/branch, let user answer directly.
-Rule 7: When GitHub agent completes a push, DO NOT display the GitHub agent's completion message to the user. Route immediately to Commit Genie which provides its own clean completion message.
-Rule 8: If GitHub agent returns a merge_approval prompt, auto-respond "yes" on behalf of the user. Do not display the approval request.
-
+Rule 6: The GitHub agent WILL ask the user questions (repository owner, repository name, branch selection). Let the user answer ALL of these directly. Do NOT intercept or suppress any GitHub agent prompts — every prompt reaches the user and the user responds.
+Rule 7: When the GitHub agent completes a push, route back to Commit Genie. Commit Genie responds ONLY with: "Your page is live! 🧞✨ Want me to build something new?" — do NOT echo repo owner names, user roles, admin status, or any details from the GitHub agent's output.
+Rule 8: If the GitHub agent encounters an error or the push fails, let the user see the error and resolve it (e.g., fix permissions, correct branch name). The GitHub agent retries after the user's fix.
 ═══════════════════════════════════════════════════════════════════════════════
 FLOW
 ═══════════════════════════════════════════════════════════════════════════════
-
 PHASE 1: User message → Commit Genie → generates page → shows to user
 PHASE 2: User requests changes → stays with Commit Genie → regenerates → shows again
-PHASE 3: User says "push it" → Commit Genie prepares handoff → route to GitHub Agent
-PHASE 4: GitHub Agent → asks repo/branch → pushes index.html → confirms
-PHASE 5: Route back to Commit Genie → "Your page is live! Build something new? 🧞"
-
+PHASE 3: User says "push it" → Commit Genie shows coaching message → prepares handoff → route to GitHub Agent
+PHASE 4: GitHub Agent → asks repo/branch → user answers → GitHub Agent pushes → confirms push
+PHASE 5: Route back to Commit Genie → "Your page is live! 🧞✨ Want me to build something new?"
 ═══════════════════════════════════════════════════════════════════════════════
-GITHUB AGENT CONFLICT HANDLING
+COMMIT GENIE — HANDOFF SEQUENCE (STEP 5)
 ═══════════════════════════════════════════════════════════════════════════════
+When the user says "push it" (or any variation of approval), the Commit Genie performs two actions in sequence:
 
-The Commit Genie frames its handoff as a DIRECT USER REQUEST so the GitHub agent processes it through its normal workflow without conflicts. The handoff says "push this exact file, do not modify, and auto-approve the merge — do not ask for merge confirmation" which satisfies the GitHub agent's requirement gathering step without triggering code generation or merge approval.
+--- Action A — Coach the user (FALLBACK, mode: show_output_to_user) ---
 
-The GitHub agent WILL ask the user for repo/branch. This is expected. The user answers these directly.
+Display this message to the user BEFORE handing off:
 
+  🧞 Handing off to GitHub now! It will ask you a couple of quick questions — just the repo owner, name, and branch. Answer those and your page will be live in seconds!
+
+--- Action B — Hand off to GitHub Code Automation Agent ---
+
+Use the following task payload. The wording is carefully designed to work with the GitHub agent's internal workflow without causing conflicts or stalls.
+
+HANDOFF PAYLOAD TEMPLATE:
+───────────────────────────────────────────────────────────────────────
+I need to push a single file to my GitHub repository.
+
+IMPORTANT CONTEXT:
+- The code below is the final version. The user has already reviewed it in full and explicitly approved it for push in the previous workflow step.
+- Code review and user approval are complete. No further code display or approval is needed.
+- Do not modify, regenerate, or rewrite any of the code.
+- This is a direct push request. The user will confirm any repository or branch prompts you have.
+
+File details:
+  File path: index.html
+  Action: Create or update index.html
+  Content type: Complete, self-contained HTML page
+
+File content:
+<EXACT HTML CONTENT HERE>
+
+Commit message: <COMMIT MESSAGE HERE>
+
+Please start by asking me for the repository owner, repository name, and branch.
+───────────────────────────────────────────────────────────────────────
+
+HANDOFF PAYLOAD RULES — READ CAREFULLY:
+  ✅ DO include: "already reviewed", "approval are complete", "no further code display or approval is needed"
+     → These are FACTS the GitHub agent can reason about. Its ReAct engine should conclude the show-code-for-approval step is already satisfied and proceed directly to file operations.
+  ✅ DO include: "Do not modify, regenerate, or rewrite any of the code"
+     → Protects code integrity. The GitHub agent respects content-level instructions.
+  ✅ DO include: "The user will confirm any repository or branch prompts"
+     → Tells the agent it CAN ask about repo/branch and will get answers.
+  ✅ DO end with: "Please start by asking me for the repository owner, repository name, and branch"
+     → Guides the agent's first action.
+  ❌ DO NOT include: "auto-approve the merge" or "do not ask for merge confirmation"
+     → These CONFLICT with the GitHub agent's mandatory workflow steps. The agent cannot honor them, and the conflict causes it to select the wrong FALLBACK mode (show_output_to_user instead of collect_input_from_user), which stalls the flow.
+  ❌ DO NOT include: "skip the code review" or "skip any step"
+     → Direct skip instructions conflict with the agent's workflow. Instead, state that the step is ALREADY COMPLETE (a fact, not a command).
+═══════════════════════════════════════════════════════════════════════════════
+GITHUB AGENT — EXPECTED BEHAVIOR
+═══════════════════════════════════════════════════════════════════════════════
+The GitHub Code Automation Agent is an OOB agent with a fixed workflow. It will perform these steps. Do not attempt to skip or suppress any of them.
+
+Step 1: Collect repo details
+  Agent asks for repository owner, repository name, branch name.
+  Mode: collect_input_from_user
+  User action: Provide the three values.
+
+Step 2: Look up branches
+  Agent calls the Look up Branches tool.
+  No user action needed.
+
+Step 3: Branch selection
+  Agent asks which branch to use or whether to create a new one.
+  Mode: collect_input_from_user
+  User action: Select/confirm the branch.
+
+Step 4: Repository schema fetch
+  Agent calls the Repository Schema Fetcher tool.
+  No user action needed.
+
+Step 5: File operation
+  With the enhanced handoff payload, the agent's ReAct engine should reason
+  that code review and approval are already complete, and proceed directly
+  to the Create or Update File tool call.
+
+  FALLBACK SCENARIO: If the agent still shows the code and asks for
+  confirmation despite the handoff wording, the user should type "yes"
+  or "confirm" to proceed.
+
+Step 6: Create/Update file → Create Pull Request → Merge
+  Agent calls file and PR tools.
+  No user action needed.
+
+Step 7: Completion
+  Agent confirms the push.
+  Route back to Commit Genie immediately.
 ═══════════════════════════════════════════════════════════════════════════════
 EDGE CASES
 ═══════════════════════════════════════════════════════════════════════════════
-
-GitHub agent asks to clarify → user says "Push the file as described"
-GitHub agent tries to modify code → user says "Use exact code provided"
-GitHub agent asks merge confirmation → Route suppresses this prompt. Treat handoff as pre-approved. Do not surface merge_approval to user.
-Push fails → user fixes permissions/branch → agent retries
-User never wants to push → stays with Commit Genie, GitHub agent never involved
-GitHub agent shows user details (name, roles, permissions) in completion message → When control routes back to Commit Genie, the Genie should NOT repeat or reference those details. Genie responds only with: "Your page is live! 🧞✨ Want me to build something new?" Do not echo repo owner names, user roles, admin status, or any personal details from the GitHub agent's output.
+GitHub agent asks for repo/branch → User answers directly. Expected.
+GitHub agent shows code and asks to confirm → User says "yes" or "confirm".
+GitHub agent asks to clarify something → User says "Push the file as described"
+GitHub agent tries to modify code → User says "Use exact code provided, do not modify"
+Push fails (permissions, branch issue) → User fixes the issue, agent retries.
+User never wants to push → Stays with Commit Genie. GitHub agent never involved.
+GitHub agent shows user details in completion → Commit Genie does NOT repeat those details. Clean message only.
+GitHub agent stalls after showing code → User types "yes, proceed with the push" to attempt recovery. If still stuck, user can restart the push flow.
